@@ -1,36 +1,38 @@
 
 import streamlit as st
-import requests
+from google import genai
 
-st.set_page_config(page_title="AI Text Summarizer")
+st.set_page_config(
+    page_title="AI Text Summarizer",
+    page_icon="📝"
+)
 
-st.title("AI Text Summarizer")
+st.title("📝 AI Text Summarizer")
 st.write("Paste your text below and let AI summarize it.")
 
 text = st.text_area("Enter your text here:", height=250)
 
 if st.button("Summarize"):
     if text.strip():
+
         with st.spinner("Generating summary..."):
             try:
-                response = requests.post(
-                    "http://localhost:11434/api/generate",
-                    json={
-                        "model": "gemma3:1b",
-                        "prompt": f"Summarize this text in simple words:\n\n{text}",
-                        "stream": False
-                    },
-                    timeout=180
+                client = genai.Client(
+                    api_key=st.secrets["GEMINI_API_KEY"]
                 )
 
-                response.raise_for_status()
-                summary = response.json()["response"]
+                response = client.models.generate_content(
+                    model="gemini-3.8-flash",
+                    contents=f"Summarize this text in simple words:\n\n{text}"
+                )
+
+                summary = response.text
 
                 st.subheader("Your Summary")
                 st.write(summary)
 
-            except requests.exceptions.RequestException as e:
-                st.error(f"Could not connect to Ollama: {e}")
+            except Exception as e:
+                st.error(f"Something went wrong: {e}")
 
     else:
         st.warning("Please enter some text first.")
