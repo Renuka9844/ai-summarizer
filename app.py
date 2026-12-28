@@ -39,7 +39,7 @@ if st.button("Summarize"):
 
                 # Generate summary gradually
                 for chunk in client.models.generate_content_stream(
-                    model="gemini-3.8-flash",
+                    model="gemini-3.5-flash-lite",
                     contents=f"Summarize this text in simple words:\n\n{text}"
                 ):
 
