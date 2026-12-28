@@ -3,11 +3,10 @@ import streamlit as st
 from google import genai
 
 st.set_page_config(
-    page_title="AI Text Summarizer",
-    page_icon="📝"
+    page_title="AI Text Summarizer"
 )
 
-st.title("📝 AI Text Summarizer")
+st.title(" AI Text Summarizer")
 st.write("Paste your text below and let AI summarize it.")
 
 text = st.text_area("Enter your text here:", height=250)
