@@ -1,19 +1,18 @@
 
 import streamlit as st
-import time
+import chromadb
 import hashlib
+import time
 import uuid
 from io import BytesIO
-
-import chromadb
 from pypdf import PdfReader
 from google import genai
 from google.genai import types
 
 
-# --------------------------------------------------
+# --------------------------------
 # PAGE CONFIGURATION
-# --------------------------------------------------
+# --------------------------------
 
 st.set_page_config(
     page_title="AI Document Assistant",
@@ -21,16 +20,15 @@ st.set_page_config(
 )
 
 st.title("AI Document Assistant")
-
 st.write(
     "Upload a document or enter text to generate summaries "
-    "and ask questions based on the content."
+    "and ask questions."
 )
 
 
-# --------------------------------------------------
+# --------------------------------
 # GEMINI CONFIGURATION
-# --------------------------------------------------
+# --------------------------------
 
 MODEL_NAME = "gemini-3.5-flash-lite"
 EMBEDDING_MODEL = "gemini-embedding-001"
@@ -40,30 +38,17 @@ client = genai.Client(
 )
 
 
-# --------------------------------------------------
-# CHROMADB CONFIGURATION
-# --------------------------------------------------
-
-@st.cache_resource
-def get_chroma_client():
-    return chromadb.Client()
-
-
-chroma_client = get_chroma_client()
-
-
-# --------------------------------------------------
+# --------------------------------
 # SESSION STATE
-# --------------------------------------------------
+# --------------------------------
 
 defaults = {
-    "document_text": "",
-    "document_hash": "",
-    "overall_summary": [],
+    "overall_summary": None,
     "chunk_summaries": [],
+    "chunks": [],
     "collection": None,
-    "collection_name": None,
     "qa_history": [],
+    "document_hash": None,
     "session_id": uuid.uuid4().hex[:12]
 }
 
@@ -73,13 +58,15 @@ for key, value in defaults.items():
         st.session_state[key] = value
 
 
-# --------------------------------------------------
-# PDF TEXT EXTRACTION
-# --------------------------------------------------
+# --------------------------------
+# EXTRACT PDF TEXT
+# --------------------------------
 
 def extract_pdf_text(uploaded_file):
 
-    pdf_reader = PdfReader(BytesIO(uploaded_file.read()))
+    pdf_reader = PdfReader(
+        BytesIO(uploaded_file.getvalue())
+    )
 
     text = ""
 
@@ -90,26 +77,30 @@ def extract_pdf_text(uploaded_file):
         if page_text:
             text += page_text + "\n"
 
-    return text.strip()
+    return text
 
 
-# --------------------------------------------------
-# TXT TEXT EXTRACTION
-# --------------------------------------------------
+# --------------------------------
+# EXTRACT TXT TEXT
+# --------------------------------
 
 def extract_txt_text(uploaded_file):
 
-    return uploaded_file.read().decode(
+    return uploaded_file.getvalue().decode(
         "utf-8",
         errors="ignore"
     )
 
 
-# --------------------------------------------------
+# --------------------------------
 # SPLIT TEXT INTO CHUNKS
-# --------------------------------------------------
+# --------------------------------
 
-def split_into_chunks(text, chunk_size=2000, overlap=150):
+def split_into_chunks(
+    text,
+    chunk_size=2000,
+    overlap=150
+):
 
     chunks = []
 
@@ -126,9 +117,9 @@ def split_into_chunks(text, chunk_size=2000, overlap=150):
     return chunks
 
 
-# --------------------------------------------------
+# --------------------------------
 # GEMINI RESPONSE WITH RETRIES
-# --------------------------------------------------
+# --------------------------------
 
 def generate_response(prompt):
 
@@ -141,108 +132,95 @@ def generate_response(prompt):
                 contents=prompt
             )
 
-            if not response.text:
-                raise ValueError(
-                    "Gemini returned an empty response."
-                )
+            if response.text:
+                return response.text.strip()
 
-            return response.text.strip()
+            raise ValueError(
+                "Gemini returned an empty response."
+            )
 
         except Exception as e:
 
             error_message = str(e)
 
-            temporary_errors = [
+            if any(code in error_message for code in [
                 "503", "429", "500", "502", "504"
-            ]
+            ]) and attempt < 2:
 
-            if any(code in error_message for code in temporary_errors):
-
-                if attempt < 2:
-
-                    time.sleep(2 ** (attempt + 1))
-
-                else:
-
-                    raise Exception(
-                        "Gemini is temporarily busy. "
-                        "Please try again later."
-                    )
+                time.sleep(2 ** attempt)
 
             else:
-                raise
+                raise e
+
+    return ""
 
 
-# --------------------------------------------------
-# GENERATE CHUNK SUMMARIES AND OVERALL SUMMARY
-# --------------------------------------------------
+# --------------------------------
+# GENERATE CHUNK SUMMARIES
+# --------------------------------
 
 def generate_summaries(chunks):
 
     chunk_summaries = []
 
-    # Generate individual chunk summaries
+    progress = st.progress(0)
+
+    status = st.empty()
 
     for index, chunk in enumerate(chunks):
 
+        status.write(
+            f"Generating summary for chunk "
+            f"{index + 1} of {len(chunks)}..."
+        )
+
         prompt = f"""
-        Summarize the following text section.
+        Summarize the following content in 1 to 2 sentences.
 
-        Instructions:
-        1. Write 1-2 short sentences.
-        2. Include only important information.
-        3. Use simple and clear language.
-        4. Do not copy the original text.
-        5. Do not add outside information.
+        Keep only the important information.
 
-        TEXT SECTION:
-
+        Content:
         {chunk}
-
-        SUMMARY:
         """
 
         summary = generate_response(prompt)
 
         chunk_summaries.append(summary)
 
-    # Generate overall summary
+        progress.progress(
+            (index + 1) / len(chunks)
+        )
 
-    summary_text = "\n".join(
-        f"- {summary}"
-        for summary in chunk_summaries
+    status.write("Generating overall summary...")
+
+    combined_summaries = "\n".join(
+        chunk_summaries
     )
 
     overall_prompt = f"""
-    Create an overall summary using the section summaries below.
+    Create an overall summary using the following
+    chunk summaries.
 
-    Instructions:
-    1. Give a maximum of 5 important bullet points.
-    2. Keep each point short and clear.
-    3. Avoid repeating information.
-    4. Do not add outside information.
+    Give the most important information in a
+    maximum of 5 bullet points.
 
-    SECTION SUMMARIES:
-
-    {summary_text}
-
-    OVERALL SUMMARY:
+    Chunk summaries:
+    {combined_summaries}
     """
 
-    overall_response = generate_response(overall_prompt)
+    overall_summary = generate_response(
+        overall_prompt
+    )
 
-    overall_summary = [
-        line.strip().lstrip("-•* ").strip()
-        for line in overall_response.splitlines()
-        if line.strip()
-    ]
+    progress.empty()
+    status.empty()
 
-    return overall_summary[:5], chunk_summaries
+    return overall_summary, chunk_summaries
 
 
-# --------------------------------------------------
+# --------------------------------
 # GENERATE EMBEDDINGS
-# --------------------------------------------------
+# --------------------------------
 
 def generate_embeddings(texts, task_type):
 
@@ -260,9 +238,22 @@ def generate_embeddings(texts, task_type):
     ]
 
 
-# --------------------------------------------------
+# --------------------------------
+# CHROMADB CLIENT
+# --------------------------------
+
+@st.cache_resource
+def get_chroma_client():
+
+    return chromadb.Client()
+
+
+chroma_client = get_chroma_client()
+
+
+# --------------------------------
 # STORE CHUNKS IN CHROMADB
-# --------------------------------------------------
+# --------------------------------
 
 def store_chunks_in_chroma(chunks):
 
@@ -270,24 +261,24 @@ def store_chunks_in_chroma(chunks):
         "document_" + st.session_state.session_id
     )
 
-    # Delete previous collection
+    # Get existing collection or create it.
+    # This prevents the collection already exists error.
 
-    if st.session_state.collection_name:
-
-        try:
-
-            chroma_client.delete_collection(
-                st.session_state.collection_name
-            )
-
-        except Exception:
-            pass
-
-    collection = chroma_client.create_collection(
+    collection = chroma_client.get_or_create_collection(
         name=collection_name
     )
 
-    # Generate embeddings in batches
+    # Delete old records before storing new content.
+
+    existing_records = collection.get()
+
+    if existing_records["ids"]:
+
+        collection.delete(
+            ids=existing_records["ids"]
+        )
+
+    # Store new chunks and embeddings.
 
     batch_size = 50
 
@@ -301,8 +292,8 @@ def store_chunks_in_chroma(chunks):
         )
 
         ids = [
-            str(index)
-            for index in range(start, start + len(batch))
+            f"chunk_{i}"
+            for i in range(start, start + len(batch))
         ]
 
         collection.add(
@@ -311,411 +302,374 @@ def store_chunks_in_chroma(chunks):
             embeddings=embeddings
         )
 
-    st.session_state.collection = collection
-
-    st.session_state.collection_name = collection_name
-
     return collection
 
 
-# --------------------------------------------------
+# --------------------------------
 # RETRIEVE RELEVANT CHUNKS
-# --------------------------------------------------
+# --------------------------------
 
-def retrieve_relevant_chunks(collection, question):
+def retrieve_relevant_chunks(
+    collection,
+    question
+):
 
     question_embedding = generate_embeddings(
         [question],
         "RETRIEVAL_QUERY"
-    )
-
-    result_count = min(
-        3,
-        collection.count()
-    )
+    )[0]
 
     results = collection.query(
-        query_embeddings=question_embedding,
-        n_results=result_count
+        query_embeddings=[question_embedding],
+        n_results=min(3, collection.count())
     )
 
-    return results["documents"][0]
+    documents = results.get(
+        "documents",
+        [[]]
+    )
+
+    if documents and documents[0]:
+
+        return documents[0]
+
+    return []
 
 
-# --------------------------------------------------
+# --------------------------------
 # ANSWER QUESTIONS
-# --------------------------------------------------
+# --------------------------------
 
-def answer_question(question, relevant_chunks):
+def answer_question(
+    question,
+    relevant_chunks
+):
 
-    context = "\n\n".join(relevant_chunks)
+    context = "\n\n".join(
+        relevant_chunks
+    )
 
     prompt = f"""
-    You are an AI assistant.
+    You are an AI document assistant.
 
-    Answer the user's question using ONLY the
-    information provided below.
+    Answer the question using only the supplied context.
 
-    Instructions:
-    1. Give a clear and simple answer.
-    2. Do not use outside information.
-    3. If the answer is not available in the provided content,
-       say:
-       "The answer is not available in the provided content."
-    4. Do not make up facts.
+    If the answer is not available in the context,
+    clearly say that the information is not available
+    in the uploaded content.
 
-    CONTENT:
-
+    Context:
     {context}
 
-    USER QUESTION:
-
+    Question:
     {question}
 
-    ANSWER:
+    Answer:
     """
 
     return generate_response(prompt)
 
 
-# --------------------------------------------------
-# INPUT METHOD
-# --------------------------------------------------
+# --------------------------------
+# CHOOSE INPUT
+# --------------------------------
 
-st.subheader("1. Choose Your Input")
+st.header("Choose Your Input")
 
 input_mode = st.radio(
-    "Select input method:",
-    ["Upload Document", "Type or Paste Text"],
+    "Select input method",
+    [
+        "Upload Document",
+        "Type or Paste Text"
+    ],
     horizontal=True
 )
 
-
-# --------------------------------------------------
-# DYNAMIC CONTENT NAME
-# --------------------------------------------------
-
-if input_mode == "Upload Document":
-
-    content_name = "Document"
-
-else:
-
-    content_name = "Text"
-
-
-# --------------------------------------------------
-# DOCUMENT OR TEXT INPUT
-# --------------------------------------------------
-
 document_text = ""
+
+content_name = (
+    "Document"
+    if input_mode == "Upload Document"
+    else "Text"
+)
+
+
+# --------------------------------
+# DOCUMENT UPLOAD
+# --------------------------------
 
 if input_mode == "Upload Document":
 
     uploaded_file = st.file_uploader(
-        "Upload your PDF or TXT file",
+        "Upload PDF or TXT file",
         type=["pdf", "txt"]
     )
 
-    if uploaded_file:
+    if uploaded_file is not None:
 
-        try:
+        if uploaded_file.name.lower().endswith(".pdf"):
 
-            if uploaded_file.name.lower().endswith(".pdf"):
+            document_text = extract_pdf_text(
+                uploaded_file
+            )
 
-                document_text = extract_pdf_text(
-                    uploaded_file
-                )
+        else:
 
-            else:
+            document_text = extract_txt_text(
+                uploaded_file
+            )
 
-                document_text = extract_txt_text(
-                    uploaded_file
-                )
 
-            if document_text:
-
-                st.success("Document uploaded successfully.")
-
-        except Exception as e:
-
-            st.error(f"Error reading document: {e}")
+# --------------------------------
+# TYPE OR PASTE TEXT
+# --------------------------------
 
 else:
 
     document_text = st.text_area(
-        "Enter or paste your text here:",
+        "Enter or paste your text here",
         height=250,
-        placeholder="Type or paste your text here..."
+        placeholder="Type or paste your text..."
     )
 
 
-# --------------------------------------------------
-# CONTENT PROCESSING
-# --------------------------------------------------
+# --------------------------------
+# PROCESS CONTENT
+# --------------------------------
 
 if document_text.strip():
 
-    content_hash = hashlib.sha256(
+    current_hash = hashlib.md5(
         document_text.encode("utf-8")
     ).hexdigest()
 
-    # Reset results when content changes
+    st.subheader(
+        f"{content_name} Information"
+    )
 
-    if content_hash != st.session_state.document_hash:
+    st.write(
+        "Total characters:",
+        len(document_text)
+    )
 
-        st.session_state.document_hash = content_hash
+    # Reset old results when content changes.
 
-        st.session_state.document_text = document_text
+    if current_hash != st.session_state.document_hash:
 
-        st.session_state.overall_summary = []
-
+        st.session_state.overall_summary = None
         st.session_state.chunk_summaries = []
-
+        st.session_state.chunks = []
         st.session_state.collection = None
-
-        st.session_state.collection_name = None
-
         st.session_state.qa_history = []
-
-    chunks = split_into_chunks(document_text)
-
-    st.divider()
-
-
-    # --------------------------------------------------
-    # CONTENT INFORMATION
-    # --------------------------------------------------
-
-    st.subheader(f"2. {content_name} Information")
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-
-        st.metric(
-            "Total Characters",
-            f"{len(document_text):,}"
-        )
-
-    with col2:
-
-        st.metric(
-            "Total Chunks",
-            len(chunks)
-        )
-
-
-    # --------------------------------------------------
-    # SUMMARY SECTION
-    # --------------------------------------------------
-
-    st.divider()
-
-    st.subheader(f"3. {content_name} Summary")
+        st.session_state.document_hash = None
 
     if st.button(
-        "Generate Summaries",
+        "Prepare Content for Questions",
         type="primary"
     ):
 
-        with st.spinner("Generating summaries..."):
+        try:
 
-            try:
+            with st.spinner(
+                "Processing your content..."
+            ):
 
-                overall, chunk_summaries = generate_summaries(
+                chunks = split_into_chunks(
+                    document_text
+                )
+
+                overall_summary, chunk_summaries = (
+                    generate_summaries(chunks)
+                )
+
+                collection = store_chunks_in_chroma(
                     chunks
                 )
 
-                st.session_state.overall_summary = overall
+                st.session_state.chunks = chunks
 
-                st.session_state.chunk_summaries = chunk_summaries
-
-                st.success("Summaries generated successfully.")
-
-            except Exception as e:
-
-                st.error(
-                    f"Summary generation failed: {e}"
+                st.session_state.overall_summary = (
+                    overall_summary
                 )
 
-    # Display summary tabs
+                st.session_state.chunk_summaries = (
+                    chunk_summaries
+                )
 
-    if st.session_state.overall_summary:
+                st.session_state.collection = collection
 
-        overall_tab, chunk_tab = st.tabs(
-            ["Overall Summary", "Chunk Summary"]
+                st.session_state.document_hash = (
+                    current_hash
+                )
+
+            st.success(
+                "Content processed successfully!"
+            )
+
+        except Exception as e:
+
+            st.error(
+                f"Something went wrong: {e}"
+            )
+
+
+# --------------------------------
+# DISPLAY SUMMARIES
+# --------------------------------
+
+if (
+    st.session_state.document_hash
+    == (
+        hashlib.md5(
+            document_text.encode("utf-8")
+        ).hexdigest()
+        if document_text.strip()
+        else None
+    )
+    and st.session_state.overall_summary
+):
+
+    st.header(
+        f"{content_name} Summary"
+    )
+
+    summary_tab, chunk_tab = st.tabs([
+        "Overall Summary",
+        "Chunk Summary"
+    ])
+
+    with summary_tab:
+
+        st.subheader("Overall Summary")
+
+        st.markdown(
+            st.session_state.overall_summary
         )
 
-        with overall_tab:
+    with chunk_tab:
 
-            st.subheader("Overall Summary")
+        st.subheader("Chunk Summary")
 
-            for point in st.session_state.overall_summary:
+        for index, summary in enumerate(
+            st.session_state.chunk_summaries
+        ):
 
-                st.markdown(f"- {point}")
-
-        with chunk_tab:
-
-            st.subheader("Chunk Summary")
-
-            for index, summary in enumerate(
-                st.session_state.chunk_summaries
+            with st.expander(
+                f"Chunk {index + 1} Summary"
             ):
 
-                with st.expander(
-                    f"Chunk {index + 1}"
-                ):
-
-                    st.write(summary)
+                st.write(summary)
 
 
-    # --------------------------------------------------
-    # QUESTION ANSWERING SECTION
-    # --------------------------------------------------
+# --------------------------------
+# QUESTION ANSWERING
+# --------------------------------
 
-    st.divider()
+if (
+    st.session_state.collection is not None
+    and st.session_state.document_hash
+    == (
+        hashlib.md5(
+            document_text.encode("utf-8")
+        ).hexdigest()
+        if document_text.strip()
+        else None
+    )
+):
 
-    st.subheader(f"4. Ask Questions from Your {content_name}")
+    st.header(
+        f"Ask Questions from Your {content_name}"
+    )
 
     st.write(
-        f"Prepare your {content_name.lower()} first. "
-        "Then ask questions based on its content."
+        "Ask questions based on the uploaded content."
     )
 
-    if st.button("Prepare Content for Questions"):
+    with st.form(
+        "question_form",
+        clear_on_submit=True
+    ):
 
-        with st.spinner(
-            "Creating embeddings and storing content..."
-        ):
+        question = st.text_input(
+            "Enter your question"
+        )
 
-            try:
+        submitted = st.form_submit_button(
+            "Get Answer"
+        )
 
-                store_chunks_in_chroma(chunks)
+    if submitted and question.strip():
 
-                st.success(
-                    f"{content_name} is ready. You can now ask questions."
+        try:
+
+            with st.spinner(
+                "Finding relevant information..."
+            ):
+
+                relevant_chunks = retrieve_relevant_chunks(
+                    st.session_state.collection,
+                    question
                 )
 
-            except Exception as e:
+                if relevant_chunks:
 
-                st.session_state.collection = None
+                    answer = answer_question(
+                        question,
+                        relevant_chunks
+                    )
 
-                st.error(
-                    f"Content indexing failed: {e}"
-                )
+                else:
 
+                    answer = (
+                        "No relevant information was found "
+                        "in the uploaded content."
+                    )
 
-    # --------------------------------------------------
-    # CHAT INTERFACE
-    # --------------------------------------------------
+                st.session_state.qa_history.append({
+                    "question": question,
+                    "answer": answer
+                })
 
-    if st.session_state.collection is not None:
+        except Exception as e:
 
-        st.divider()
-
-        st.subheader(f"{content_name} Chat")
-
-        # Question form
-
-        with st.form(
-            "question_form",
-            clear_on_submit=True
-        ):
-
-            question = st.text_input(
-                "Enter your question:",
-                placeholder="Ask something about the content..."
+            st.error(
+                f"Something went wrong: {e}"
             )
 
-            submit_question = st.form_submit_button(
-                "Get Answer"
-            )
+    # CHAT HISTORY
 
-        # Process question
-
-        if submit_question:
-
-            if question.strip():
-
-                with st.spinner(
-                    "Searching the content and generating an answer..."
-                ):
-
-                    try:
-
-                        relevant_chunks = retrieve_relevant_chunks(
-                            st.session_state.collection,
-                            question
-                        )
-
-                        answer = answer_question(
-                            question,
-                            relevant_chunks
-                        )
-
-                        st.session_state.qa_history.append({
-                            "question": question,
-                            "answer": answer
-                        })
-
-                    except Exception as e:
-
-                        st.error(
-                            f"Unable to answer question: {e}"
-                        )
-
-            else:
-
-                st.warning("Please enter a question.")
-
-
-        # Display chat history
-
-        if st.session_state.qa_history:
-
-            st.divider()
-
-            st.subheader("Conversation History")
-
-            for chat in st.session_state.qa_history:
-
-                with st.chat_message("user"):
-
-                    st.write(chat["question"])
-
-                with st.chat_message("assistant"):
-
-                    st.write(chat["answer"])
-
-            # Clear chat
-
-            if st.button("Clear Chat"):
-
-                st.session_state.qa_history = []
-
-                st.rerun()
-
-        else:
-
-            st.info(
-                "Your questions and answers will appear here."
-            )
-
-
-else:
-
-    st.info(
-        "Upload a PDF/TXT document or enter text to get started."
+    st.subheader(
+        f"{content_name} Chat"
     )
 
+    for chat in st.session_state.qa_history:
 
-# --------------------------------------------------
+        with st.chat_message("user"):
+
+            st.write(
+                chat["question"]
+            )
+
+        with st.chat_message("assistant"):
+
+            st.write(
+                chat["answer"]
+            )
+
+    if st.button("Clear Chat"):
+
+        st.session_state.qa_history = []
+
+        st.rerun()
+
+
+# --------------------------------
 # FOOTER
-# --------------------------------------------------
+# --------------------------------
 
 st.divider()
 
 st.caption(
-    "AI Document Assistant | Powered by Streamlit, Gemini and ChromaDB"
+    "AI Document Assistant | "
+    "Powered by Streamlit, Gemini and ChromaDB"
 )
