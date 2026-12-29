@@ -1,57 +1,141 @@
 
 import streamlit as st
+from pypdf import PdfReader
 from google import genai
+from io import BytesIO
 
-# Page configuration
 st.set_page_config(
-    page_title="AI Text Summarizer"
+    page_title="AI Document Assistant",
+    page_icon="📄"
 )
 
-# Page title
-st.title("AI Text Summarizer")
-st.write("Paste your text below and let AI summarize it.")
+st.title("AI Document Assistant")
+st.write("Upload a PDF or TXT document to get started.")
 
-# Text input
-text = st.text_area(
-    "Enter your text here:",
-    height=250
+
+# Connect to Gemini
+client = genai.Client(
+    api_key=st.secrets["GEMINI_API_KEY"]
 )
 
-# Summarize button
-if st.button("Summarize"):
 
-    if text.strip():
+# Function to split text into chunks
+def split_into_chunks(text, chunk_size=1000, overlap=150):
 
-        with st.spinner("Generating summary..."):
+    chunks = []
 
-            try:
-                # Connect to Gemini
-                client = genai.Client(
-                    api_key=st.secrets["GEMINI_API_KEY"]
-                )
+    start = 0
 
-                # Display summary heading
-                st.subheader("Your Summary")
+    while start < len(text):
 
-                # Create a placeholder for streaming output
-                summary_placeholder = st.empty()
-                summary = ""
+        end = start + chunk_size
 
-                # Generate summary gradually
-                for chunk in client.models.generate_content_stream(
-                    model="gemini-3.5-flash-lite",
-                    contents=f"Summarize this text in simple words:\n\n{text}"
-                ):
+        chunk = text[start:end]
 
-                    if chunk.text:
-                        summary += chunk.text
-                        summary_placeholder.write(summary)
+        chunks.append(chunk)
 
-                if not summary:
-                    st.warning("No summary was generated. Please try again.")
+        start += chunk_size - overlap
 
-            except Exception as e:
-                st.error(f"Something went wrong: {e}")
+    return chunks
+
+
+# Upload document
+uploaded_file = st.file_uploader(
+    "Upload your document",
+    type=["pdf", "txt"]
+)
+
+
+if uploaded_file is not None:
+
+    st.success("Document uploaded successfully!")
+
+    # Extract text from PDF
+    if uploaded_file.name.endswith(".pdf"):
+
+        pdf_reader = PdfReader(BytesIO(uploaded_file.getvalue()))
+
+        document_text = ""
+
+        for page in pdf_reader.pages:
+            document_text += page.extract_text() or ""
+
+    # Extract text from TXT
+    else:
+
+        document_text = uploaded_file.getvalue().decode(
+            "utf-8",
+            errors="replace"
+        )
+
+    if document_text.strip():
+
+        st.subheader("Extracted Document Text")
+
+        st.text_area(
+            "Document Content",
+            document_text,
+            height=250
+        )
+
+        st.info(
+            f"Total characters extracted: {len(document_text)}"
+        )
+
+        # Split document into chunks
+        chunks = split_into_chunks(document_text)
+
+        st.subheader("Document Chunks")
+
+        st.success(
+            f"Document divided into {len(chunks)} chunks."
+        )
+
+        for i, chunk in enumerate(chunks):
+
+            with st.expander(f"Chunk {i + 1}"):
+
+                st.write(chunk)
+
+        # Document summarization
+        st.divider()
+
+        st.subheader("Document Summary")
+
+        if st.button("Generate Document Summary"):
+
+            with st.spinner("Generating summary..."):
+
+                try:
+
+                    summary_placeholder = st.empty()
+
+                    summary = ""
+
+                    for response in client.models.generate_content_stream(
+                        model="gemini-3.8-flash",
+                        contents=(
+                            "Summarize the following document in simple "
+                            "and clear language. Include the main ideas, "
+                            "important points and key information. "
+                            "Use headings and bullet points where useful.\n\n"
+                            + document_text
+                        )
+                    ):
+
+                        if response.text:
+
+                            summary += response.text
+
+                            summary_placeholder.markdown(summary)
+
+                    if not summary:
+                        st.warning("No summary was generated.")
+
+                except Exception as e:
+
+                    st.error(f"Something went wrong: {e}")
 
     else:
-        st.warning("Please enter some text first.")
+
+        st.warning("No readable text found in this document.")
